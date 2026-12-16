@@ -951,6 +951,7 @@ describe('SchemaController', () => {
             installationId: { type: 'String' },
             sessionToken: { type: 'String' },
             expiresAt: { type: 'Date' },
+            lastUsedAt: { type: 'Date' },
             createdWith: { type: 'Object' },
             ACL: { type: 'ACL' },
           },
