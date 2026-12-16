@@ -305,6 +305,9 @@ export interface ParseServerOptions {
   defaultLimit: ?number;
   /* Max value for limit option on queries, defaults to unlimited */
   maxLimit: ?number;
+  /* Coordinate index initialization between instances of the same application via Redis.
+  :DEFAULT: false */
+  ensureIndexOnce: ?boolean;
   /* Sets whether we should expire the inactive sessions, defaults to true. If false, all new sessions are created with no expiration date.
   :DEFAULT: true */
   expireInactiveSessions: ?boolean;

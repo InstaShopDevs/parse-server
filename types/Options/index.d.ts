@@ -109,6 +109,7 @@ export interface ParseServerOptions {
     extendSessionOnUse?: boolean;
     defaultLimit?: number;
     maxLimit?: number;
+    ensureIndexOnce?: boolean;
     expireInactiveSessions?: boolean;
     revokeSessionOnPasswordReset?: boolean;
     cacheTTL?: number;

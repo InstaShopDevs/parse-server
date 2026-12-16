@@ -17,12 +17,12 @@ import {
 import Parse from 'parse/node';
 // @flow-disable-next
 import _ from 'lodash';
-import { EJSON } from 'bson';
 import defaults, { ParseServerDatabaseOptions } from '../../../defaults';
 import logger from '../../../logger';
 
 // @flow-disable-next
 const mongodb = require('mongodb');
+const { EJSON } = mongodb.BSON;
 const MongoClient = mongodb.MongoClient;
 const ReadPreference = mongodb.ReadPreference;
 

@@ -614,8 +614,11 @@ export function maybeRunQueryTrigger(
     context,
     isGet
   );
-  return Promise.resolve()
-    .then(() => {
+  const rolesPromise = auth ? auth.getUserRoles() : Promise.resolve([]);
+  return rolesPromise
+    .catch(() => [])
+    .then(roles => {
+      requestObject.roles = roles;
       return maybeRunValidator(requestObject, `${triggerType}.${className}`, auth);
     })
     .then(() => {

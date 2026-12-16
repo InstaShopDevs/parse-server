@@ -272,6 +272,12 @@ module.exports.ParseServerOptions = {
     action: parsers.booleanParser,
     default: true,
   },
+  ensureIndexOnce: {
+    env: 'PARSE_SERVER_ENSURE_INDEX_ONCE',
+    help: 'Coordinate index initialization between instances of the same application via Redis.',
+    action: parsers.booleanParser,
+    default: false,
+  },
   expireInactiveSessions: {
     env: 'PARSE_SERVER_EXPIRE_INACTIVE_SESSIONS',
     help: 'Sets whether we should expire the inactive sessions, defaults to true. If false, all new sessions are created with no expiration date.',

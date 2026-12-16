@@ -12,21 +12,28 @@ import { createSanitizedError } from '../Error';
 import Busboy from '@fastify/busboy';
 import Utils from '../Utils';
 
-function redactBuffers(obj) {
+const sensitiveLogKeys = new Set(['password', 'sessionToken', '_SessionToken', 'masterKey', '_MasterKey']);
+
+// Apply redaction to both metadata and text. Copy only changed branches so large results
+// do not need a second complete copy and the payload sent to the client stays untouched.
+function redactLogValues(obj) {
   if (Buffer.isBuffer(obj)) {
     return `[Buffer: ${obj.length} bytes]`;
   }
-  if (Array.isArray(obj)) {
-    return obj.map(redactBuffers);
+  if (!obj || typeof obj !== 'object') {
+    return obj;
   }
-  if (obj && typeof obj === 'object') {
-    const result = {};
-    for (const key of Object.keys(obj)) {
-      result[key] = redactBuffers(obj[key]);
+  let result = obj;
+  for (const key of Object.keys(obj)) {
+    const value = sensitiveLogKeys.has(key) ? '********' : redactLogValues(obj[key]);
+    if (value !== obj[key]) {
+      if (result === obj) {
+        result = Array.isArray(obj) ? obj.slice() : { ...obj };
+      }
+      result[key] = value;
     }
-    return result;
   }
-  return obj;
+  return result;
 }
 
 function parseObject(obj, config) {
@@ -59,6 +66,32 @@ function parseObject(obj, config) {
 
 function parseParams(params, config) {
   return _.mapValues(params, item => parseObject(item, config));
+}
+
+function selectLogFields(value, fields) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+  return Object.fromEntries(
+    fields.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]])
+  );
+}
+
+function getLogPayload(label, value, fields) {
+  if (fields === false) {
+    return { line: '' };
+  }
+  if (Array.isArray(fields)) {
+    value = Array.isArray(value)
+      ? value.map(item => selectLogFields(item, fields))
+      : selectLogFields(value, fields);
+  }
+  value = redactLogValues(value);
+  const text = logger.truncateLogMessage(JSON.stringify(value));
+  const line = `\n  ${label}: ${text}`;
+  return label === 'Input'
+    ? { line, params: value, cleanParams: text }
+    : { line, output: value, cleanOutput: text };
 }
 
 export class FunctionsRouter extends PromiseRouter {
@@ -320,6 +353,10 @@ export class FunctionsRouter extends PromiseRouter {
     if (!theFunction) {
       throw new Parse.Error(Parse.Error.SCRIPT_FAILED, `Invalid function: "${functionName}"`);
     }
+    const validator = triggers.getValidator(functionName, applicationId);
+    const { logLevel, logParams, logResult } =
+      typeof validator === 'object' && validator ? validator : {};
+    const successLogLevel = logLevel || req.config.logLevels.cloudFunctionSuccess;
     let params = Object.assign({}, req.body, req.query);
     params = parseParams(params, req.config);
     const request = {
@@ -341,17 +378,22 @@ export class FunctionsRouter extends PromiseRouter {
       const responseObject = FunctionsRouter.createResponseObject(
         result => {
           try {
-            if (req.config.logLevels.cloudFunctionSuccess !== 'silent') {
-              const cleanInput = logger.truncateLogMessage(JSON.stringify(redactBuffers(params)));
-              const cleanResult = logger.truncateLogMessage(JSON.stringify(result.response.result));
-              logger[req.config.logLevels.cloudFunctionSuccess](
-                `Ran cloud function ${functionName} for user ${userString} with:\n  Input: ${cleanInput}\n  Result: ${cleanResult}`,
-                {
-                  functionName,
-                  params,
-                  user: userString,
-                }
+            if (successLogLevel !== 'silent') {
+              const { line: inputLine, ...input } = getLogPayload('Input', params, logParams);
+              const { line: resultLine, ...output } = getLogPayload(
+                'Result',
+                result.response.result,
+                logResult
               );
+              const summary = `Ran cloud function ${functionName} for user ${userString}`;
+              const details = inputLine + resultLine;
+              logger[successLogLevel](details ? `${summary} with:${details}` : summary, {
+                functionName,
+                ...input,
+                user: userString,
+                isMaster: req.auth && req.auth.isMaster,
+                ...output,
+              });
             }
             resolve(result);
           } catch (e) {
@@ -361,14 +403,14 @@ export class FunctionsRouter extends PromiseRouter {
         error => {
           try {
             if (req.config.logLevels.cloudFunctionError !== 'silent') {
-              const cleanInput = logger.truncateLogMessage(JSON.stringify(redactBuffers(params)));
+              const { line, params: loggedParams } = getLogPayload('Input', params, logParams);
               logger[req.config.logLevels.cloudFunctionError](
-                `Failed running cloud function ${functionName} for user ${userString} with:\n  Input: ${cleanInput}\n  Error: ` +
+                `Failed running cloud function ${functionName} for user ${userString} with:${line}\n  Error: ` +
                   JSON.stringify(error),
                 {
                   functionName,
                   error,
-                  params,
+                  ...(loggedParams && { params: loggedParams }),
                   user: userString,
                 }
               );
@@ -380,9 +422,11 @@ export class FunctionsRouter extends PromiseRouter {
         }
       );
       const { success, error } = responseObject;
-
-      return Promise.resolve()
-        .then(() => {
+      const rolesPromise = req.auth ? req.auth.getUserRoles() : Promise.resolve([]);
+      return rolesPromise
+        .catch(() => [])
+        .then(roles => {
+          request.roles = roles;
           return triggers.maybeRunValidator(request, functionName, req.auth);
         })
         .then(() => {

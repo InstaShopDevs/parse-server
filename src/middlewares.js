@@ -115,6 +115,7 @@ export async function handleParseHeaders(req, res, next) {
   }
 
   var fileViaJSON = false;
+  let legacyBodyKey = false;
 
   if (!info.appId || !AppCache.get(info.appId)) {
     // See if we can find the app id on the body.
@@ -168,6 +169,8 @@ export async function handleParseHeaders(req, res, next) {
           return invalidRequest(req, res);
         }
         info.masterKey = req.body._MasterKey;
+        // The fork's rotation window applies only to the original JSON body credentials.
+        legacyBodyKey = !fileViaJSON && info.masterKey === process.env.OLD_MASTER_KEY;
         delete req.body._MasterKey;
       }
       if (req.body._context) {
@@ -237,9 +240,21 @@ export async function handleParseHeaders(req, res, next) {
   // Skip key detection if already resolved by handleParseAuth (header-based).
   // Only resolve here for body-based _MasterKey (info.masterKey may come from body).
   if (!req.auth || (!req.auth.isMaster && !req.auth.isMaintenance)) {
+    // Keep the normal v9 IP and key checks. Do not copy the current key into the request.
+    const useLegacyKey =
+      legacyBodyKey &&
+      config.applicationId === info.appId &&
+      typeof config.masterKey === 'string' &&
+      config.masterKey.length > 0 &&
+      info.masterKey !== config.readOnlyMasterKey &&
+      info.masterKey !== config.maintenanceKey;
+    if (useLegacyKey && process.env.NODE_ENV === 'production') {
+      const log = config.loggerController || defaultLogger;
+      log.error('Soft error: Request using deprecated master key');
+    }
     const resolved = await resolveKeyAuth({
       config: req.config,
-      keyValue: info.masterKey,
+      keyValue: useLegacyKey ? config.masterKey : info.masterKey,
       maintenanceKeyValue: info.maintenanceKey,
       installationId: info.installationId,
       clientIp,
@@ -626,6 +641,8 @@ export function handleParseErrors(err, req, res, next) {
             : log.error.bind(log);
         loggerMethod('Parse error: ', err);
       }
+    } else if (err.code === Parse.Error.INVALID_SESSION_TOKEN) {
+      log.error(`Parse error: Invalid session token (${req.method})`);
     } else {
       log.error('Parse error: ', err);
     }

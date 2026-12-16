@@ -190,6 +190,7 @@ export class UsersRouter extends ClassesRouter {
 
   async handleMe(req) {
     if (!req.info || !req.info.sessionToken) {
+      logger.error('Invalid session token on /me: no session token provided');
       throw createSanitizedError(Parse.Error.INVALID_SESSION_TOKEN, 'Invalid session token', req.config);
     }
     const sessionToken = req.info.sessionToken;
@@ -208,6 +209,10 @@ export class UsersRouter extends ClassesRouter {
       sessionResponse.results.length == 0 ||
       !sessionResponse.results[0].user
     ) {
+      const reason = sessionResponse.results?.length
+        ? 'session has no associated user'
+        : 'no session found';
+      logger.error(`Invalid session token on /me: ${reason}`);
       throw createSanitizedError(Parse.Error.INVALID_SESSION_TOKEN, 'Invalid session token', req.config);
     }
     const userId = sessionResponse.results[0].user.objectId;
@@ -222,6 +227,7 @@ export class UsersRouter extends ClassesRouter {
       req.info.context
     );
     if (!userResponse.results || userResponse.results.length == 0) {
+      logger.error('Invalid session token on /me: no visible user for session');
       throw createSanitizedError(Parse.Error.INVALID_SESSION_TOKEN, 'Invalid session token', req.config);
     }
     const user = userResponse.results[0];

@@ -136,6 +136,7 @@ export class Config {
     readOnlyMasterKeyIps,
     allowHeaders,
     idempotencyOptions,
+    ensureIndexOnce,
     fileUpload,
     fileDownload,
     pages,
@@ -189,6 +190,7 @@ export class Config {
     this.validateMaxLimit(maxLimit);
     this.validateAllowHeaders(allowHeaders);
     this.validateIdempotencyOptions(idempotencyOptions);
+    this.validateEnsureIndexOnce(ensureIndexOnce);
     this.validatePagesOptions(pages);
     this.validateSecurityOptions(security);
     this.validateSchemaOptions(schema);
@@ -394,6 +396,12 @@ export class Config {
       idempotencyOptions.paths = IdempotencyOptions.paths.default;
     } else if (!Array.isArray(idempotencyOptions.paths)) {
       throw 'idempotency paths must be of an array of strings';
+    }
+  }
+
+  static validateEnsureIndexOnce(ensureIndexOnce) {
+    if (ensureIndexOnce !== undefined && typeof ensureIndexOnce !== 'boolean') {
+      throw 'Parse Server option ensureIndexOnce must be a boolean.';
     }
   }
 
