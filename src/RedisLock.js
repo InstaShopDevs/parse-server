@@ -35,7 +35,7 @@ export class RedisLock {
     this.key = `parse-server:${process.env.NODE_ENV || 'local'}:init-v9:${scope}`;
     this.client = createClient({
       url: process.env.REDIS_PARAMSTORE_URL,
-      socket: { connectTimeout: 5000, reconnectStrategy: false },
+      socket: { connectTimeout: 4000, reconnectStrategy: false },
       disableOfflineQueue: true,
     });
     this.client.on('error', () => logger.error('Redis index initialization connection failed'));
@@ -47,20 +47,26 @@ export class RedisLock {
     }
   }
 
-  // Retry only Redis coordination, never the schema work. Close a stalled
-  // command's socket so it cannot block subsequent renewals or finalization.
+  // Retry only Redis coordination, never the schema work. A TCP connection
+  // timeout alone does not cover the Redis handshake or a stalled reply.
   async transition(owner, action) {
     for (let attempt = 0; ; attempt++) {
       let timer;
       try {
+        const deadline = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error('Redis index initialization command timed out'));
+            this.close();
+          }, 5000);
+        });
         if (!this.client.isOpen) {
-          await this.client.connect();
+          await Promise.race([this.client.connect(), deadline]);
         }
-        timer = setTimeout(() => this.close(), 5000);
-        return await this.client.eval(lease, {
+        const command = this.client.eval(lease, {
           keys: [this.key],
           arguments: [owner, action, String(ttl), attempt ? 'retry' : 'first'],
         });
+        return await Promise.race([command, deadline]);
       } catch (error) {
         const transient =
           !this.client.isReady || /^(READONLY|LOADING|TRYAGAIN|MASTERDOWN)\b/.test(error.message);

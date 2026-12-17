@@ -123,4 +123,31 @@ describe('Index initialization', () => {
     expect(client.connect).toHaveBeenCalledTimes(3);
     expect(init).not.toHaveBeenCalled();
   });
+
+  it('can recover when Redis accepts a connection but never completes the handshake', async () => {
+    let attempts = 0;
+    client.connect.and.callFake(() => {
+      client.isOpen = true;
+      if (++attempts === 1) {
+        return new Promise(() => {});
+      }
+      client.isReady = true;
+      return Promise.resolve();
+    });
+    client.eval.and.returnValues('owner', 'ready');
+    jasmine.clock().install();
+    try {
+      const done = lock.runOnce(init);
+      jasmine.clock().tick(5001);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.destroy).toHaveBeenCalledTimes(1);
+      expect(init).not.toHaveBeenCalled();
+      await done;
+      expect(attempts).toBe(2);
+      expect(init).toHaveBeenCalledTimes(1);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
 });
