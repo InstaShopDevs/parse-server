@@ -50,6 +50,18 @@ function parseObject(obj, config) {
     }
     return Parse.File.fromJSON(obj);
   } else if (obj && obj.__type == 'Pointer') {
+    // The SDK throws on a missing className but treats a missing ID as an unsaved object.
+    if (
+      typeof obj.className !== 'string' ||
+      !obj.className.trim() ||
+      typeof obj.objectId !== 'string' ||
+      !obj.objectId.trim()
+    ) {
+      throw new Parse.Error(
+        Parse.Error.INVALID_POINTER,
+        'Pointer className and objectId must be non-empty strings.'
+      );
+    }
     return Parse.Object.fromJSON({
       __type: 'Pointer',
       className: obj.className,

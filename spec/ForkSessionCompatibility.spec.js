@@ -1,7 +1,8 @@
 const Parse = require('parse/node');
 const { AppCache } = require('../lib/cache');
 const { handleParseHeaders, handleParseErrors } = require('../lib/middlewares');
-const { touchSessionLastUsedAt } = require('../lib/Auth');
+const { getAuthForSessionToken, touchSessionLastUsedAt } = require('../lib/Auth');
+const Config = require('../lib/Config');
 
 describe('Fork authentication compatibility', () => {
   const appId = 'rotation-test-app';
@@ -90,5 +91,101 @@ describe('Fork authentication compatibility', () => {
     const database = jasmine.createSpyObj('database', ['update']);
     await touchSessionLastUsedAt({ config: { database }, sessionToken: 'test-token' });
     expect(database.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('Fork session cache during a rolling upgrade', () => {
+  let config;
+  let cache;
+
+  beforeEach(() => {
+    config = Config.get('test');
+    cache = config.cacheController.user;
+  });
+
+  // 8.2.3 wrote the user JSON under the same token without a session expiry.
+  const legacyEntry = user => ({
+    className: '_User',
+    objectId: user.id,
+    sessionToken: user.getSessionToken(),
+    username: 'stale',
+  });
+
+  it('revalidates an 8.2.3 entry once and keeps expiry metadata out of the user', async () => {
+    const user = await Parse.User.signUp('current', 'password');
+    const sessionToken = user.getSessionToken();
+    await cache.put(sessionToken, legacyEntry(user));
+
+    const refreshed = await getAuthForSessionToken({ config, sessionToken });
+    expect(refreshed.user.get('username')).toBe('current');
+    const cached = await cache.get(sessionToken);
+    expect(Date.parse(cached.expiresAt)).toBeGreaterThan(Date.now());
+
+    const find = spyOn(config.database, 'find').and.callThrough();
+    const hit = await getAuthForSessionToken({ config, sessionToken });
+    expect(find).not.toHaveBeenCalled();
+    expect(hit.user.id).toBe(user.id);
+    expect(hit.user.getSessionToken()).toBe(sessionToken);
+    expect(hit.user.has('expiresAt')).toBeFalse();
+    expect((await cache.get(sessionToken)).expiresAt).toBe(cached.expiresAt);
+  });
+
+  it('checks the stored session expiry before accepting a legacy entry', async () => {
+    const user = await Parse.User.signUp('expired', 'password');
+    const sessionToken = user.getSessionToken();
+    const session = await new Parse.Query(Parse.Session).first({ useMasterKey: true });
+    await config.database.update(
+      '_Session',
+      { objectId: session.id },
+      { expiresAt: { __type: 'Date', iso: new Date(0).toISOString() } }
+    );
+    await cache.put(sessionToken, legacyEntry(user));
+
+    await expectAsync(getAuthForSessionToken({ config, sessionToken })).toBeRejectedWith(
+      jasmine.objectContaining({ code: Parse.Error.INVALID_SESSION_TOKEN })
+    );
+  });
+
+  it('rejects and evicts an expired v9 entry without a database read', async () => {
+    const sessionToken = 'r:expired-cache-entry';
+    await cache.put(sessionToken, {
+      className: '_User',
+      objectId: 'cachedUser',
+      sessionToken,
+      expiresAt: new Date(0).toISOString(),
+    });
+    const find = spyOn(config.database, 'find').and.callThrough();
+    await expectAsync(getAuthForSessionToken({ config, sessionToken })).toBeRejectedWith(
+      jasmine.objectContaining({ code: Parse.Error.INVALID_SESSION_TOKEN })
+    );
+    expect(find).not.toHaveBeenCalled();
+    expect(await cache.get(sessionToken)).toBeNull();
+  });
+
+  it('evicts on logout and rejects stale legacy or malformed cache entries after revocation', async () => {
+    const user = await Parse.User.signUp('revoked', 'password');
+    const sessionToken = user.getSessionToken();
+    const legacy = legacyEntry(user);
+    await getAuthForSessionToken({ config, sessionToken });
+    expect(await cache.get(sessionToken)).toBeTruthy();
+    await Parse.User.logOut();
+    expect(await cache.get(sessionToken)).toBeNull();
+
+    for (const entry of [legacy, { ...legacy, expiresAt: 'invalid' }]) {
+      await cache.put(sessionToken, entry);
+      await expectAsync(getAuthForSessionToken({ config, sessionToken })).toBeRejectedWith(
+        jasmine.objectContaining({ code: Parse.Error.INVALID_SESSION_TOKEN })
+      );
+    }
+  });
+
+  it('preserves cache hits without expiry when session expiration is disabled', async () => {
+    config.expireInactiveSessions = false;
+    const sessionToken = 'r:non-expiring-cache-entry';
+    await cache.put(sessionToken, { className: '_User', objectId: 'cachedUser', sessionToken });
+    const find = spyOn(config.database, 'find').and.callThrough();
+    const auth = await getAuthForSessionToken({ config, sessionToken });
+    expect(find).not.toHaveBeenCalled();
+    expect(auth.user.id).toBe('cachedUser');
   });
 });

@@ -247,22 +247,25 @@ const getAuthForSessionToken = async function ({
     const cached = await cacheController.user.get(sessionToken);
     if (cached) {
       const { expiresAt: cachedExpiresAt, ...userJSON } = cached;
-      if (cachedExpiresAt && new Date(cachedExpiresAt) < new Date()) {
+      const expiry = typeof cachedExpiresAt === 'string' ? Date.parse(cachedExpiresAt) : NaN;
+      if (expiry < Date.now()) {
         cacheController.user.del(sessionToken);
         throw new Parse.Error(Parse.Error.INVALID_SESSION_TOKEN, 'Session token is expired.');
       }
-      const cachedUser = Parse.Object.fromJSON(userJSON);
-      renewSessionIfNeeded({ config, sessionToken });
-      touchSessionLastUsedAtInBackground({ config, cacheController, sessionToken });
-      return Promise.resolve(
-        new Auth({
+      // 8.2.3 cached only the user. Recheck _Session on the normal cache-miss
+      // path when expiration is enabled and the cached expiry is unavailable.
+      if (config?.expireInactiveSessions !== true || Number.isFinite(expiry)) {
+        const cachedUser = Parse.Object.fromJSON(userJSON);
+        renewSessionIfNeeded({ config, sessionToken });
+        touchSessionLastUsedAtInBackground({ config, cacheController, sessionToken });
+        return new Auth({
           config,
           cacheController,
           isMaster: false,
           installationId,
           user: cachedUser,
-        })
-      );
+        });
+      }
     }
   }
 
